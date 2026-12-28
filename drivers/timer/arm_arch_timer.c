@@ -138,12 +138,21 @@ void arch_busy_wait(uint32_t usec_to_wait)
 #ifdef CONFIG_SMP
 void smp_timer_init(void)
 {
+#if defined(CONFIG_TIMER_SINGLE_OWNER)
+	/*
+	 * Only the boot CPU takes timer interrupts. This CPU can still read the
+	 * counter, which runs regardless of its own timer.
+	 */
+	irq_disable(ARM_ARCH_TIMER_IRQ);
+	arm_arch_timer_set_irq_mask(true);
+#else
 	/*
 	 * set the initial status of timer0 of each secondary core
 	 */
 	timer_core_smp_prime();
 	arm_arch_timer_enable(true);
 	irq_enable(ARM_ARCH_TIMER_IRQ);
+#endif
 }
 #endif
 

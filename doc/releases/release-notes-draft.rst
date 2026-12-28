@@ -631,8 +631,9 @@ Other notable changes
     :c:func:`k_thread_cpu_mask_enable` while it is not runnable (before it is started, or while
     it is blocked or suspended).
   * Added :kconfig:option:`CONFIG_TIMER_SINGLE_OWNER` (supported by
-    :kconfig:option:`CONFIG_RISCV_MACHINE_TIMER`) to pin system timer interrupt handling to the boot
-    CPU in SMP mode and avoid timeout blackouts when secondary CPUs mask local interrupts.
+    :kconfig:option:`CONFIG_RISCV_MACHINE_TIMER`, and by :kconfig:option:`CONFIG_ARM_ARCH_TIMER` on
+    ARM64) to pin system timer interrupt handling to the boot CPU in SMP mode and avoid timeout
+    blackouts when secondary CPUs mask local interrupts.
 
 * Memory controllers
 
