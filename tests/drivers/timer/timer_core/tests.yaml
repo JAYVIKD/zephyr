@@ -159,3 +159,11 @@ tests:
       - CONFIG_SYS_CLOCK_TICKS_PER_SEC=1000
       - CONFIG_TEST_COUNTER_WIDTH=32
       - CONFIG_TEST_COUNTER_NONMONOTONIC=y
+  # A compare register that only the boot CPU can write, as on arm_arch_timer
+  # with CONFIG_TIMER_SINGLE_OWNER.
+  drivers.timer.core.single_owner_ipi:
+    extra_configs:
+      - CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC=10000000
+      - CONFIG_SYS_CLOCK_TICKS_PER_SEC=100
+      - CONFIG_TEST_COUNTER_WIDTH=64
+      - CONFIG_TEST_SINGLE_OWNER_IPI=y

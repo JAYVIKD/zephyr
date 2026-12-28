@@ -106,11 +106,20 @@
  *   - the ISR: acknowledge the hardware, then call timer_core_announce();
  *   - init: connect the IRQ, then call timer_core_init();
  *   - on SMP, smp_timer_init(): call timer_core_smp_prime().
+ *
+ * With CONFIG_TIMER_SINGLE_OWNER, only the boot CPU takes timer interrupts. A
+ * driver that supports it keeps the interrupt off in smp_timer_init() instead.
+ * If a CPU can only write its own compare register, the driver also selects
+ * CONFIG_TIMER_SINGLE_OWNER_IPI. The core then passes the deadlines other CPUs
+ * set on to the boot CPU.
  */
 
 #ifndef ZEPHYR_DRIVERS_TIMER_SYSTEM_TIMER_GENERIC_H_
 #define ZEPHYR_DRIVERS_TIMER_SYSTEM_TIMER_GENERIC_H_
 
+#if defined(CONFIG_TIMER_SINGLE_OWNER_IPI)
+#include <zephyr/kernel.h>
+#endif
 #include <zephyr/drivers/timer/system_timer_lpm.h>
 #include <zephyr/drivers/timer/system_timer.h>
 #include <zephyr/sys/clock.h>
@@ -632,6 +641,92 @@ static inline void timer_core_set_compare(uint64_t target)
 }
 #endif
 
+#if defined(CONFIG_TIMER_SINGLE_OWNER_IPI)
+#if defined(TIMER_CORE_BACKEND_RELOAD)
+#error "CONFIG_TIMER_SINGLE_OWNER_IPI requires a compare backend"
+#endif
+
+/*
+ * Only the boot CPU, the owner, takes timer interrupts, and only it can write
+ * its compare register. Another CPU that needs an earlier interrupt records the
+ * compare value here and sends the owner a scheduling IPI. The owner picks the
+ * value up in smp_timer_ipi(). The clock lock protects all of this.
+ *
+ * owner_compare:  the value in the owner's compare register.
+ * remote_compare: the earliest value other CPUs asked for since the last
+ *                 announce started, or UINT64_MAX.
+ *
+ * remote_compare below owner_compare means that an IPI is on its way. A request
+ * that is not below owner_compare needs none: the owner is interrupted in time
+ * as it is, and that announce ends with arming the next deadline, worked out
+ * from the whole timeout queue. This is also why an announce can forget the
+ * requests. Until then the owner never arms past remote_compare. So an IPI that
+ * arrives late, or an owner that does not know of a request yet, can cause an
+ * early interrupt but never a late one.
+ */
+#define TIMER_CORE_OWNER_CPU 0
+static uint64_t timer_core_owner_compare;
+static uint64_t timer_core_remote_compare = UINT64_MAX;
+
+static inline bool timer_core_is_owner(void)
+{
+	return arch_curr_cpu()->id == TIMER_CORE_OWNER_CPU;
+}
+
+/* Ask the owner for an interrupt at @p target, on behalf of another CPU. */
+static inline void timer_core_request_compare(uint64_t target)
+{
+	bool notified = timer_core_remote_compare < timer_core_owner_compare;
+
+	timer_core_remote_compare = MIN(timer_core_remote_compare, target);
+
+	if (!notified && (timer_core_remote_compare < timer_core_owner_compare)) {
+#if defined(CONFIG_ARCH_HAS_DIRECTED_IPIS)
+		arch_sched_directed_ipi(BIT(TIMER_CORE_OWNER_CPU));
+#else
+		arch_sched_broadcast_ipi();
+#endif
+	}
+}
+
+/* Take over what other CPUs asked for. The kernel calls this on every CPU that
+ * gets a scheduling IPI, for whatever reason.
+ */
+void smp_timer_ipi(void)
+{
+	if (!timer_core_is_owner()) {
+		return;
+	}
+
+	k_spinlock_key_t key = sys_clock_lock();
+
+	if (timer_core_remote_compare < timer_core_owner_compare) {
+		timer_core_owner_compare = timer_core_remote_compare;
+		timer_core_set_compare(timer_core_owner_compare);
+	}
+	sys_clock_unlock(key);
+}
+#endif /* CONFIG_TIMER_SINGLE_OWNER_IPI */
+
+#if !defined(TIMER_CORE_BACKEND_RELOAD)
+/* Arm the compare alarm for @p target, from any CPU. Called with the clock lock
+ * held.
+ */
+static inline void timer_core_arm_compare(uint64_t target)
+{
+#if defined(CONFIG_TIMER_SINGLE_OWNER_IPI)
+	if (!timer_core_is_owner()) {
+		timer_core_request_compare(target);
+		return;
+	}
+
+	target = MIN(target, timer_core_remote_compare);
+	timer_core_owner_compare = target;
+#endif
+	timer_core_set_compare(target);
+}
+#endif /* !TIMER_CORE_BACKEND_RELOAD */
+
 /* Whole ticks since the last announce. */
 static inline timer_core_ticks_t timer_core_delta_ticks(void)
 {
@@ -741,7 +836,7 @@ static void timer_core_arm(sys_clock_ticks_t ticks)
 	    (offset > TIMER_CORE_MAX_ARM_CYCLES)) {
 		offset = TIMER_CORE_MAX_ARM_CYCLES;
 	}
-	timer_core_set_compare(timer_core_last_cycle + offset);
+	timer_core_arm_compare(timer_core_last_cycle + offset);
 #endif
 }
 
@@ -788,6 +883,10 @@ static void timer_core_announce_from(k_spinlock_key_t key)
 	timer_core_armed_deadline = UINT64_MAX;
 	timer_core_catchup = false;
 #endif
+#if defined(CONFIG_TIMER_SINGLE_OWNER_IPI)
+	/* Covered by the deadline the kernel arms at the end. */
+	timer_core_remote_compare = UINT64_MAX;
+#endif
 
 #if !defined(TIMER_CORE_BACKEND_RELOAD)
 	if (!IS_ENABLED(CONFIG_TICKLESS_KERNEL)) {
@@ -828,6 +927,10 @@ static inline void timer_core_announce_cycles64_from(k_spinlock_key_t key, uint6
 #if defined(TIMER_CORE_BACKEND_RELOAD)
 	timer_core_armed_deadline = UINT64_MAX;
 	timer_core_catchup = false;
+#endif
+#if defined(CONFIG_TIMER_SINGLE_OWNER_IPI)
+	/* Covered by the deadline the kernel arms at the end. */
+	timer_core_remote_compare = UINT64_MAX;
 #endif
 
 	/*

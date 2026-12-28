@@ -92,11 +92,25 @@ config TIMER_SINGLE_OWNER
 	depends on SMP && SYSTEM_TIMER_HAS_SINGLE_OWNER_SUPPORT
 	help
 	  When enabled, only the boot CPU services the system timer interrupt.
-	  Cross-CPU timeout updates are serialized under the system clock lock
-	  without requiring an IPI, preventing timeout blackouts when a non-boot
-	  CPU masks local interrupts for real-time processing.
+	  This prevents timeout blackouts when a non-boot CPU masks local
+	  interrupts for real-time processing.
+
+	  Any CPU can still set the next timeout. Depending on the timer driver,
+	  it either writes the boot CPU's compare register itself, or, where a
+	  CPU can only write its own, asks the boot CPU to do it with a
+	  scheduling IPI. In both cases timeouts are late if the boot CPU masks
+	  its interrupts for long.
 
 	  Other CPUs rely on the existing IPI path for scheduling.
+
+config TIMER_SINGLE_OWNER_IPI
+	bool
+	help
+	  This option should be selected by system timer drivers that support
+	  CONFIG_TIMER_SINGLE_OWNER on hardware where a CPU can only write its
+	  own compare register. A CPU that needs an earlier timer interrupt then
+	  asks the boot CPU for it with a scheduling IPI, which requires
+	  CONFIG_SCHED_IPI_SUPPORTED. Only a tickless kernel needs this.
 
 config SYSTEM_CLOCK_LOCK_FREE_COUNT
 	bool

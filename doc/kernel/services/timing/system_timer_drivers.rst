@@ -192,6 +192,17 @@ and minimal.  But some notes are important to detail:
   current design expects that any such optimization is the
   responsibility of the timer driver.
 
+* With :kconfig:option:`CONFIG_TIMER_SINGLE_OWNER`, only the boot CPU takes
+  timer interrupts, so that a CPU which masks its interrupts does not hold up
+  the timeouts of the others.  A driver that supports it selects
+  :kconfig:option:`CONFIG_SYSTEM_TIMER_HAS_SINGLE_OWNER_SUPPORT` and keeps the
+  interrupt off in :c:func:`smp_timer_init`.  The kernel still calls
+  :c:func:`sys_clock_set_timeout` on any CPU, and the driver has to pass the
+  timeout on to the boot CPU's timer.  Where a CPU can only write its own
+  compare register, a driver that uses the generic core below selects
+  :kconfig:option:`CONFIG_TIMER_SINGLE_OWNER_IPI`, and the core then does this
+  with a scheduling IPI.
+
 Generic Tickless Core
 =====================
 
@@ -237,7 +248,8 @@ What the driver provides
 
 * An init function that connects the IRQ, then calls ``timer_core_init()``.
 
-* On SMP, ``smp_timer_init()``, which calls ``timer_core_smp_prime()``.
+* On SMP, ``smp_timer_init()``, which calls ``timer_core_smp_prime()``, or keeps
+  the timer interrupt off with :kconfig:option:`CONFIG_TIMER_SINGLE_OWNER`.
 
 Optional settings cover a counter running at another rate than the kernel's, a
 rate known only at run time, a counter that isn't a single register read, an

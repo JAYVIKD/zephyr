@@ -202,6 +202,13 @@ static inline void z_smp_slice_start(struct k_thread *new_thread)
 void smp_timer_init(void);
 #endif /* CONFIG_SYS_CLOCK_EXISTS */
 
+/* Have the boot CPU arm the timer interrupt other CPUs asked it for, implemented
+ * by the timer driver. Called from the scheduler IPI handler.
+ */
+#ifdef CONFIG_TIMER_SINGLE_OWNER_IPI
+void smp_timer_ipi(void);
+#endif /* CONFIG_TIMER_SINGLE_OWNER_IPI */
+
 /* Park the other CPUs before halting on a fatal error.
  *
  * Only one CPU halts the system: a CPU that calls this while another CPU is

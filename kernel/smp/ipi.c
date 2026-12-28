@@ -356,6 +356,10 @@ void z_sched_ipi(void)
 	z_trace_sched_ipi();
 #endif /* CONFIG_TRACE_SCHED_IPI */
 
+#ifdef CONFIG_TIMER_SINGLE_OWNER_IPI
+	smp_timer_ipi();
+#endif /* CONFIG_TIMER_SINGLE_OWNER_IPI */
+
 #ifdef CONFIG_TIMESLICING
 	z_time_slice();
 #endif /* CONFIG_TIMESLICING */

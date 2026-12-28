@@ -40,4 +40,9 @@ config TEST_COUNTER_NONMONOTONIC
 config TEST_RATE_FROM_DRIVER
 	bool "Driver states its own hardware cycle rate"
 
+config TEST_SINGLE_OWNER_IPI
+	bool "Compare register that only the boot CPU can write"
+	depends on !TEST_BACKEND_RELOAD
+	select TIMER_SINGLE_OWNER_IPI
+
 source "Kconfig.zephyr"

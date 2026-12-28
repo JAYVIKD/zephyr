@@ -270,6 +270,22 @@ void sys_clock_announce_locked(sys_clock_ticks_t ticks, k_spinlock_key_t key)
 	}
 }
 
+#if defined(CONFIG_TIMER_SINGLE_OWNER_IPI)
+/* The CPU the core runs on as far as it can tell, and the IPIs it sent. */
+static struct _cpu tc_cpu;
+static unsigned long tc_ipis;
+
+static inline struct _cpu *arch_curr_cpu(void)
+{
+	return &tc_cpu;
+}
+
+void arch_sched_broadcast_ipi(void)
+{
+	tc_ipis++;
+}
+#endif
+
 #include "system_timer_generic.h"
 
 #if defined(TC_RUNTIME_RATE)
@@ -413,6 +429,12 @@ static void tc_reset_at(uint64_t start, uint32_t timeout_span, bool rearm)
 	 */
 	timer_core_armed_deadline = UINT64_MAX;
 	timer_core_catchup = false;
+#endif
+#if defined(CONFIG_TIMER_SINGLE_OWNER_IPI)
+	tc_cpu.id = 0;
+	tc_ipis = 0;
+	timer_core_owner_compare = 0;
+	timer_core_remote_compare = UINT64_MAX;
 #endif
 	timer_core_init();
 
@@ -1078,6 +1100,116 @@ ZTEST(timer_core, test_arm_zero_ticks)
 	zassert_not_equal(tc_fire, TC_NEVER, "a zero-tick timeout left the timer unarmed");
 	zassert_true(tc_fire >= tc_now, "a zero-tick timeout armed %llu cycles in the past",
 		     (unsigned long long)(tc_now - tc_fire));
+}
+
+#if defined(CONFIG_TIMER_SINGLE_OWNER_IPI)
+/* Ask for an interrupt @p ticks from now, from CPU @p cpu. */
+static void tc_request(unsigned int cpu, uint32_t ticks)
+{
+	tc_cpu.id = cpu;
+	(void)sys_clock_elapsed();
+	sys_clock_set_timeout(ticks, false);
+	tc_cpu.id = 0;
+}
+
+/* Serve a scheduling IPI on CPU @p cpu. */
+static void tc_serve_ipi(unsigned int cpu)
+{
+	tc_cpu.id = cpu;
+	smp_timer_ipi();
+	tc_cpu.id = 0;
+}
+#endif
+
+/** @brief A request from another CPU reaches the owner through one IPI. */
+ZTEST(timer_core, test_remote_request)
+{
+#if !defined(CONFIG_TIMER_SINGLE_OWNER_IPI)
+	ztest_test_skip();
+#else
+	tc_reset(1, false);
+	tc_request(0, 100);
+	zassert_equal(tc_fire, tc_ref_cyc_at_tick(100));
+
+	/* The owner's interrupt comes first anyway. */
+	tc_request(1, 200);
+	zassert_equal(tc_ipis, 0);
+
+	/* An earlier one needs an IPI, and only the owner touches the hardware. */
+	unsigned long writes = tc_arm_writes;
+
+	tc_request(1, 50);
+	zassert_equal(tc_ipis, 1);
+
+	/* That IPI covers whatever else is asked for until it is served. */
+	tc_request(1, 20);
+	tc_request(2, 70);
+	zassert_equal(tc_ipis, 1);
+	tc_serve_ipi(1);
+	zassert_equal(tc_arm_writes, writes, "another CPU wrote the compare register");
+
+	tc_serve_ipi(0);
+	zassert_equal(tc_fire, tc_ref_cyc_at_tick(20));
+
+	/* The next earlier one needs another. */
+	tc_request(1, 10);
+	zassert_equal(tc_ipis, 2);
+	tc_serve_ipi(0);
+	zassert_equal(tc_fire, tc_ref_cyc_at_tick(10));
+#endif
+}
+
+/** @brief An IPI served late does not postpone the owner's interrupt. */
+ZTEST(timer_core, test_remote_request_served_late)
+{
+#if !defined(CONFIG_TIMER_SINGLE_OWNER_IPI)
+	ztest_test_skip();
+#else
+	/* The owner arms something earlier before it gets to the IPI. */
+	tc_reset(1, false);
+	tc_request(0, 100);
+	tc_request(1, 50);
+	tc_request(0, 20);
+	tc_serve_ipi(0);
+	zassert_equal(tc_fire, tc_ref_cyc_at_tick(20));
+
+	/* The owner announces before it gets to the IPI. The kernel has then
+	 * armed its next deadline knowing of the request.
+	 */
+	tc_reset(1, false);
+	tc_request(0, 100);
+	tc_request(1, 50);
+	tc_now = tc_ref_cyc_at_tick(60);
+	timer_core_announce();
+	zassert_equal(tc_announced, 60);
+	tc_request(0, 30);
+	tc_serve_ipi(0);
+	zassert_equal(tc_fire, tc_ref_cyc_at_tick(90));
+#endif
+}
+
+/** @brief The owner cannot arm past a request it may not know about. */
+ZTEST(timer_core, test_owner_keeps_remote_request)
+{
+#if !defined(CONFIG_TIMER_SINGLE_OWNER_IPI)
+	ztest_test_skip();
+#else
+	/* The idle path works out its wakeup without the clock lock. Here the
+	 * armed interrupt covers a request made in between, which gets no IPI.
+	 */
+	tc_reset(1, false);
+	tc_request(0, 20);
+	tc_request(1, 40);
+	zassert_equal(tc_ipis, 0);
+	tc_request(0, 90);
+	zassert_equal(tc_fire, tc_ref_cyc_at_tick(40));
+
+	/* The request does not outlive the announce. */
+	tc_now = tc_ref_cyc_at_tick(40);
+	timer_core_announce();
+	tc_request(0, 90);
+	zassert_equal(tc_fire, tc_ref_cyc_at_tick(130));
+#endif
 }
 
 /* Print what the core derived for this scenario, so a failure log shows the
