@@ -429,7 +429,11 @@ void sys_clock_announce_locked(sys_clock_ticks_t ticks, k_spinlock_key_t key)
 
 	announcing_cpu = -1;
 
-	reprogram_next(0);
+	/* The lock was released around the handlers, so on SMP another CPU may
+	 * have read the elapsed ticks in the meantime. The driver counts the
+	 * timeout from the last value it reported: get a current one.
+	 */
+	reprogram_next(IS_ENABLED(CONFIG_SMP) ? elapsed() : 0);
 
 	k_spin_unlock(&timeout_lock, key);
 
